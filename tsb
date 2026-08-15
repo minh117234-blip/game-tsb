@@ -1,0 +1,590 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>TSB 2D - Saitama vs Dummy</title>
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#111;font-family:Arial,sans-serif}
+#game{display:block;width:100vw;height:100vh;background:#79cfff}
+#hud{position:fixed;left:18px;top:15px;background:rgba(10,20,30,.72);padding:12px 15px;border-radius:12px;min-width:300px;color:#fff;z-index:5}
+.bar{height:14px;background:#333;border-radius:8px;overflow:hidden;margin:5px 0 8px}
+.hp{height:100%;width:100%;background:#32d85a;transition:.1s}
+.enemyhp{background:#ff4141}
+#skills{position:fixed;right:18px;top:15px;background:rgba(10,20,30,.72);padding:10px;border-radius:12px;color:#fff;z-index:5;width:220px}
+.skill{display:flex;justify-content:space-between;align-items:center;padding:7px 8px;margin:4px 0;border-radius:8px;background:rgba(255,255,255,.09)}
+.key{font-weight:900;background:#f2f2f2;color:#111;border-radius:5px;padding:2px 7px;margin-right:6px}
+.ready{color:#65ff7c}.cooling{color:#ffcc4d}
+#help{position:fixed;bottom:14px;left:50%;transform:translateX(-50%);background:rgba(0,0,0,.7);padding:10px 16px;border-radius:12px;color:white;font-size:14px;text-align:center;z-index:5}
+#msg{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);font-size:48px;font-weight:900;text-shadow:3px 3px #000;color:white;display:none;z-index:10}
+</style>
+</head>
+<body>
+<canvas id="game" width="1200" height="650"></canvas>
+
+<div id="hud">
+  <b>SAITAMA</b>
+  <div class="bar"><div id="playerHp" class="hp"></div></div>
+  <span id="state">Ready</span>
+  <br><b>DUMMY</b>
+  <div class="bar"><div id="dummyHp" class="hp enemyhp"></div></div>
+</div>
+
+<div id="skills">
+  <b>SAITAMA — 4 SKILLS</b>
+  <div class="skill"><span><span class="key">1</span>Normal Punch</span><span id="cd1" class="ready">READY</span></div>
+  <div class="skill"><span><span class="key">2</span>Consecutive Punches</span><span id="cd2" class="ready">READY</span></div>
+  <div class="skill"><span><span class="key">3</span>Shove</span><span id="cd3" class="ready">READY</span></div>
+  <div class="skill"><span><span class="key">4</span>Uppercut</span><span id="cd4" class="ready">READY</span></div>
+  <div class="skill"><span><span class="key">Q</span>Lao tới + Đấm</span><span id="cdQ" class="ready">READY</span></div>
+</div>
+
+<div id="help">A/D: di chuyển &nbsp; | &nbsp; SPACE: nhảy &nbsp; | &nbsp; 1-4: kỹ năng Saitama &nbsp; | &nbsp; Q: phóng lưới + lao tới đấm</div>
+<div id="msg">DUMMY KO!</div>
+
+<script>
+const canvas=document.getElementById("game");
+const ctx=canvas.getContext("2d");
+const W=1200,H=650,ground=535;
+const keys={};
+
+addEventListener("keydown",e=>{
+  const k=e.key.toLowerCase();
+  keys[k]=true;
+  if(["1","2","3","4","a","d"," "].includes(k)) e.preventDefault();
+});
+addEventListener("keyup",e=>{keys[e.key.toLowerCase()]=false});
+
+const player={
+  x:285,y:430,w:58,h:105,vx:0,vy:0,face:1,onGround:false,
+  hp:100,maxHp:100,attack:0,attackType:"",
+  cooldowns:[0,0,0,0],
+  skill2Timer:0,
+  skill2HitTimer:0,
+  qCooldown:0,
+  net:null
+};
+
+const dummy={
+  x:820,y:450,w:58,h:85,hp:100,maxHp:100,
+  flash:0,knock:0,vy:0,air:0,alive:true
+};
+
+let particles=[];
+let texts=[];
+let impactRings=[];
+let last=performance.now();
+
+function rounded(x,y,w,h,r=8){
+  ctx.beginPath();ctx.roundRect(x,y,w,h,r);ctx.fill();
+}
+
+function addText(t,x,y){
+  texts.push({t,x,y,life:45});
+}
+
+function normalPunchImpact(x,y){
+  impactRings.push({x,y,r:8,max:105,life:22});
+  for(let i=0;i<32;i++){
+    const a=(-Math.PI*.95)+Math.random()*Math.PI*.9;
+    const s=3+Math.random()*8;
+    particles.push({
+      x:x+(Math.random()-.5)*25,
+      y:y+(Math.random()-.5)*8,
+      vx:Math.cos(a)*s,
+      vy:Math.sin(a)*s-2,
+      life:28+Math.random()*25,
+      size:3+Math.random()*7,
+      debris:true
+    });
+  }
+  for(let i=0;i<8;i++){
+    particles.push({
+      x:x+20+i*7,y:y-20+i*5,
+      vx:2+Math.random()*4,vy:(Math.random()-.5)*2,
+      life:14+Math.random()*10,size:2+Math.random()*3,
+      shock:true
+    });
+  }
+}
+
+function burst(x,y,n=12){
+  for(let i=0;i<n;i++){
+    const a=Math.random()*Math.PI*2;
+    const s=2+Math.random()*5;
+    particles.push({x,y,vx:Math.cos(a)*s,vy:Math.sin(a)*s,life:25+Math.random()*25});
+  }
+}
+
+function drawBackground(){
+  ctx.fillStyle="#79cfff";ctx.fillRect(0,0,W,H);
+
+  ctx.fillStyle="rgba(255,255,255,.75)";
+  [[120,105,90],[420,70,65],[930,120,100]].forEach(([x,y,s])=>{
+    ctx.beginPath();
+    ctx.arc(x,y,s*.45,0,Math.PI*2);
+    ctx.arc(x+s*.35,y+5,s*.32,0,Math.PI*2);
+    ctx.arc(x-s*.35,y+8,s*.3,0,Math.PI*2);
+    ctx.fill();
+  });
+
+  for(let x=0;x<W;x+=75){
+    const bh=80+((x*17)%130);
+    ctx.fillStyle="#8fa0aa";
+    ctx.fillRect(x,ground-bh,60,bh);
+    ctx.fillStyle="#eadc86";
+    for(let yy=ground-bh+15;yy<ground-15;yy+=24)ctx.fillRect(x+12,yy,10,8);
+  }
+
+  ctx.fillStyle="#4e555b";ctx.fillRect(0,ground,W,H-ground);
+  ctx.fillStyle="#697178";ctx.fillRect(0,ground,W,12);
+
+  ctx.strokeStyle="#343a3f";ctx.lineWidth=3;
+  for(let x=50;x<W;x+=160){
+    ctx.beginPath();ctx.moveTo(x,ground+15);ctx.lineTo(x+20,ground+45);
+    ctx.lineTo(x-8,ground+80);ctx.stroke();
+  }
+}
+
+function drawSaitama(){
+  const cx=player.x+player.w/2;
+  const top=player.y;
+
+  ctx.save();
+  ctx.translate(cx,top);
+  ctx.scale(player.face,1);
+
+  ctx.fillStyle="#e9e9e9";
+  ctx.beginPath();
+  ctx.moveTo(-15,30);ctx.lineTo(-55,55);ctx.lineTo(-60,108);ctx.lineTo(10,91);ctx.closePath();ctx.fill();
+
+  ctx.fillStyle="#f2c21d";rounded(-22,38,44,58,9);
+  ctx.fillStyle="#333";ctx.fillRect(-24,72,48,8);
+  ctx.fillStyle="#b72b25";rounded(-23,89,19,18,5);rounded(4,89,19,18,5);
+  ctx.fillStyle="#d33a31";rounded(-34,43,14,29,6);rounded(20,43,14,29,6);
+  ctx.fillStyle="#efb18a";ctx.fillRect(-7,29,14,13);
+  ctx.beginPath();ctx.arc(0,20,23,0,Math.PI*2);ctx.fill();
+  ctx.fillStyle="rgba(255,255,255,.35)";
+  ctx.beginPath();ctx.arc(-7,10,8,0,Math.PI*2);ctx.fill();
+  ctx.fillStyle="#222";ctx.fillRect(-12,21,4,4);ctx.fillRect(8,21,4,4);
+  ctx.fillStyle="#ddd";ctx.beginPath();ctx.arc(0,40,5,0,Math.PI*2);ctx.fill();
+
+  if(player.attack>0){
+    ctx.lineCap="round";
+    if(player.attackType==="normal"){
+      ctx.strokeStyle="rgba(255,255,255,.7)";ctx.lineWidth=5;
+      ctx.beginPath();ctx.moveTo(5,48);ctx.lineTo(72,42);ctx.stroke();
+      ctx.strokeStyle="#fff";ctx.lineWidth=13;
+      ctx.beginPath();ctx.moveTo(25,54);ctx.lineTo(94,42);ctx.stroke();
+      ctx.strokeStyle="#ffe16a";ctx.lineWidth=4;
+      ctx.beginPath();ctx.arc(98,41,15,0,Math.PI*2);ctx.stroke();
+    }else if(player.attackType==="consecutive"){
+      ctx.strokeStyle="#fff";ctx.lineWidth=7;
+      for(let i=0;i<3;i++){
+        ctx.beginPath();ctx.moveTo(23,45+i*9);ctx.lineTo(82+i*8,40+i*4);ctx.stroke();
+      }
+    }else if(player.attackType==="shove"){
+      ctx.strokeStyle="#ffd447";ctx.lineWidth=13;
+      ctx.beginPath();ctx.moveTo(23,58);ctx.lineTo(92,58);ctx.stroke();
+    }else if(player.attackType==="uppercut"){
+      ctx.strokeStyle="#ff7a3d";ctx.lineWidth=14;
+      ctx.beginPath();ctx.moveTo(22,68);ctx.lineTo(52,18);ctx.stroke();
+      ctx.strokeStyle="rgba(255,180,70,.7)";ctx.lineWidth=5;
+      ctx.beginPath();ctx.arc(52,18,18,0,Math.PI*2);ctx.stroke();
+    }else if(player.attackType==="netpunch"){
+      ctx.strokeStyle="#fff";ctx.lineWidth=15;
+      ctx.beginPath();ctx.moveTo(22,55);ctx.lineTo(100,40);ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+
+function drawNet(){
+  if(!player.net) return;
+
+  const sx = player.x + player.w/2;
+  const sy = player.y + 40;
+  const nx = player.net.x;
+  const ny = player.net.y;
+
+  ctx.strokeStyle = "rgba(200, 200, 200, 0.8)";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(sx, sy);
+  ctx.lineTo(nx, ny);
+  ctx.stroke();
+
+  ctx.fillStyle = "#fff";
+  ctx.beginPath();
+  ctx.arc(nx, ny, 6, 0, Math.PI*2);
+  ctx.fill();
+}
+
+function drawDummy(){
+  if(!dummy.alive)return;
+  const x=dummy.x,y=dummy.y;
+
+  ctx.fillStyle="rgba(0,0,0,.25)";
+  ctx.beginPath();ctx.ellipse(x+29,ground+3,35,8,0,0,Math.PI*2);ctx.fill();
+
+  ctx.save();
+  if(dummy.flash>0)ctx.globalAlpha=.55;
+
+  ctx.fillStyle="#9ca3a8";rounded(x+9,y+30,40,55,7);
+  ctx.fillStyle="#b9c0c4";
+  ctx.beginPath();ctx.arc(x+29,y+16,23,0,Math.PI*2);ctx.fill();
+  ctx.fillStyle="#333";
+  ctx.fillRect(x+18,y+13,5,5);ctx.fillRect(x+35,y+13,5,5);ctx.fillRect(x+24,y+25,11,3);
+
+  ctx.strokeStyle="#9ca3a8";ctx.lineWidth=12;ctx.lineCap="round";
+  ctx.beginPath();ctx.moveTo(x+12,y+38);ctx.lineTo(x-5,y+70);
+  ctx.moveTo(x+46,y+38);ctx.lineTo(x+63,y+70);ctx.stroke();
+  ctx.lineWidth=13;
+  ctx.beginPath();ctx.moveTo(x+19,y+82);ctx.lineTo(x+12,y+112);
+  ctx.moveTo(x+39,y+82);ctx.lineTo(x+46,y+112);ctx.stroke();
+  ctx.restore();
+
+  ctx.fillStyle="#111";ctx.font="bold 16px Arial";ctx.textAlign="center";
+  ctx.fillText("DUMMY",x+29,y-12);ctx.textAlign="left";
+}
+
+function hitDummy(dmg,knock,type){
+  if(!dummy.alive)return;
+  dummy.hp=Math.max(0,dummy.hp-dmg);
+  dummy.flash=8;
+  dummy.knock=knock;
+  burst(dummy.x+29,dummy.y+38,type==="uppercut"?20:12);
+  addText("-"+dmg,dummy.x+28,dummy.y-25);
+  if(type==="uppercut")dummy.y-=25;
+
+  if(dummy.hp<=0){
+    dummy.alive=false;
+    document.getElementById("msg").style.display="block";
+    setTimeout(()=>{
+      dummy.hp=100;dummy.alive=true;dummy.x=820;dummy.y=450;dummy.vy=0;dummy.air=0;
+      document.getElementById("msg").style.display="none";
+    },1800);
+  }
+}
+
+function inRange(range,vertical=105){
+  const dx=(dummy.x+dummy.w/2)-(player.x+player.w/2);
+  return Math.abs(dx)<range && Math.abs(dummy.y-player.y)<vertical;
+}
+
+function useSkill(i){
+  if(player.cooldowns[i]>0 || !dummy.alive)return;
+  const names=["Normal Punch","Consecutive Punches","Shove","Uppercut"];
+  player.attack=14;
+  player.attackType=["normal","consecutive","shove","uppercut"][i];
+
+  const ranges=[120,125,115,105];
+  const dmg=[20,1,13,18];
+  const knock=[15,6,28,8];
+  const cds=[55,40,32,45];
+
+  player.cooldowns[i]=cds[i];
+
+  if(inRange(ranges[i],110)){
+    hitDummy(dmg[i],knock[i],player.attackType);
+    if(i===3 && dummy.alive){
+      dummy.vy=-15;
+      dummy.air=1;
+    }
+  }else{
+    if(i===0){
+      const dx=(dummy.x+dummy.w/2)-(player.x+player.w/2);
+      if(Math.abs(dx)<240 && Math.abs(dummy.y-player.y)<85)hitDummy(8,8,"normal");
+    }
+  }
+  addText(names[i],player.x+player.w/2,player.y-35);
+}
+
+function startConsecutivePunches(){
+  if(player.cooldowns[1]>0 || player.skill2Timer>0 || !dummy.alive)return;
+  player.cooldowns[1]=85;
+  player.skill2Timer=90;
+  player.skill2HitTimer=0;
+  player.attackType="consecutive";
+  player.attack=90;
+  addText("CONSECUTIVE PUNCHES!",player.x+player.w/2,player.y-35);
+}
+
+function updateConsecutivePunches(){
+  if(player.skill2Timer<=0)return;
+  player.skill2Timer--;
+  player.skill2HitTimer--;
+  if(player.skill2HitTimer<=0){
+    player.skill2HitTimer=6;
+    if(inRange(145,115)){
+      hitDummy(1,2,"consecutive");
+      burst(dummy.x+29,dummy.y+38,5);
+    }
+  }
+  if(player.skill2Timer<=0){
+    player.attack=0;
+    player.attackType="";
+  }
+}
+
+function fireNet(){
+  if(player.qCooldown>0 || player.netDash || player.net || !dummy.alive)return;
+  player.qCooldown=75;
+
+  const startX = player.x + player.w/2;
+  const startY = player.y + 40;
+  const targetX = dummy.x + dummy.w/2;
+  const targetY = dummy.y + dummy.h/2;
+
+  const dx = targetX - startX;
+  const dy = targetY - startY;
+  const dist = Math.hypot(dx, dy);
+
+  player.net = {
+    x: startX,
+    y: startY,
+    vx: (dx/dist) * 25,
+    vy: (dy/dist) * 25
+  };
+
+  addText("FIRE NET!", startX, player.y - 35);
+}
+
+function updateNet(){
+  if(!player.net)return;
+  const n=player.net;
+  n.x+=n.vx;
+  n.y+=n.vy;
+
+  const dx=n.x-(dummy.x+dummy.w/2);
+  const dy=n.y-(dummy.y+dummy.h/2);
+
+  if(Math.abs(dx)<45 && Math.abs(dy)<65){
+    n.x=dummy.x+dummy.w/2;
+    n.y=dummy.y+dummy.h/2;
+    burst(n.x,n.y,24);
+
+    player.netDash={
+      targetX:dummy.x+dummy.w/2,
+      targetY:dummy.y,
+      timer:12
+    };
+    player.attack=18;
+    player.attackType="netpunch";
+    player.net=null;
+    return;
+  }
+  if(n.x<-100 || n.x>W+100 || n.y<-100 || n.y>H+100){
+    player.net=null;
+  }
+}
+
+function updateNetDash(){
+  if(!player.netDash)return;
+
+  const d=player.netDash;
+  const dx=d.targetX-(player.x+player.w/2);
+  const dy=d.targetY-(player.y+player.h/2);
+  const dist=Math.hypot(dx,dy);
+
+  if(dist>24 && d.timer>0){
+    const speed=20;
+    for(let i=0;i<3;i++){
+      particles.push({
+        x:player.x+player.w/2,
+        y:player.y+50,
+        vx:-dx/dist*(3+i),
+        vy:-dy/dist*(3+i),
+        life:10,
+        size:3,
+        shock:true
+      });
+    }
+    player.x += dx/dist*speed;
+    player.y += dy/dist*speed;
+    d.timer--;
+    return;
+  }
+
+  if(dummy.alive){
+    hitDummy(30,32,"net");
+    normalPunchImpact(dummy.x+dummy.w/2,ground-8);
+    burst(dummy.x+dummy.w/2,dummy.y+dummy.h/2,24);
+  }
+
+  player.attack=12;
+  player.attackType="netpunch";
+  player.netDash=null;
+}
+
+function update(now){
+  player.vx=0;
+  if(keys.a){player.vx=-5.2;player.face=-1;}
+  if(keys.d){player.vx=5.2;player.face=1;}
+
+  if(keys[" "] && player.onGround){
+    player.vy=-12;player.onGround=false;
+  }
+
+  player.vy+=.62;
+  player.x+=player.vx;
+  player.y+=player.vy;
+
+  if(player.y+player.h>=ground){
+    player.y=ground-player.h;player.vy=0;player.onGround=true;
+  }
+  player.x=Math.max(25,Math.min(W-player.w-25,player.x));
+
+  ["1","3","4"].forEach((k)=>{
+    const i=Number(k)-1;
+    if(keys[k] && !keys["used"+k]){
+      useSkill(i);keys["used"+k]=true;
+    }
+    if(!keys[k])keys["used"+k]=false;
+  });
+
+  if(keys["2"] && !keys["used2"]){
+    startConsecutivePunches();
+    keys["used2"]=true;
+  }
+  if(!keys["2"])keys["used2"]=false;
+
+  if(keys["q"] && !keys["usedq"]){
+    fireNet();
+    keys["usedq"]=true;
+  }
+  if(!keys["q"])keys["usedq"]=false;
+
+  updateConsecutivePunches();
+  updateNet();
+  updateNetDash();
+
+  player.attack=Math.max(0,player.attack-1);
+  for(let i=0;i<4;i++)player.cooldowns[i]=Math.max(0,player.cooldowns[i]-1);
+  player.qCooldown=Math.max(0,player.qCooldown-1);
+
+  if(dummy.flash>0)dummy.flash--;
+
+  if(dummy.air){
+    dummy.vy += 0.55;
+    dummy.y += dummy.vy;
+    if(dummy.y + dummy.h >= ground){
+      dummy.y=ground-dummy.h;
+      dummy.vy=0;
+      dummy.air=0;
+      burst(dummy.x+dummy.w/2,ground-8,10);
+    }
+  }
+
+  if(dummy.knock>0){
+    dummy.x+=(player.x<dummy.x?1:-1)*dummy.knock;
+    dummy.knock*=.82;
+  }
+  dummy.x=Math.max(500,Math.min(W-100,dummy.x));
+
+  for(const p of particles){
+    p.x+=p.vx;
+    p.y+=p.vy;
+    p.vy += p.debris ? .28 : .05;
+    p.life--;
+  }
+  particles=particles.filter(p=>p.life>0);
+
+  for(const t of texts){t.y-=.5;t.life--;}
+  texts=texts.filter(t=>t.life>0);
+
+  document.getElementById("playerHp").style.width=player.hp+"%";
+  document.getElementById("dummyHp").style.width=dummy.hp+"%";
+  document.getElementById("state").textContent=
+    player.netDash ? "DASH PUNCH!" :
+    player.skill2Timer>0 ? "CONSECUTIVE PUNCHES!" :
+    player.attack>0 ? player.attackType.toUpperCase()+"!" : "Ready";
+
+  for(let i=0;i<4;i++){
+    const el=document.getElementById("cd"+(i+1));
+    let cd=player.cooldowns[i];
+    if(i===1 && player.skill2Timer>0){
+      el.textContent=(player.skill2Timer/60).toFixed(1)+"s";
+      el.className="cooling";
+    }else if(cd>0){
+      el.textContent=(cd/60).toFixed(1)+"s";
+      el.className="cooling";
+    }else{
+      el.textContent="READY";el.className="ready";
+    }
+  }
+
+  const cdQ=document.getElementById("cdQ");
+  if(player.qCooldown>0){
+    cdQ.textContent=(player.qCooldown/60).toFixed(1)+"s";
+    cdQ.className="cooling";
+  }else{
+    cdQ.textContent="READY";
+    cdQ.className="ready";
+  }
+}
+
+function draw(){
+  drawBackground();
+  drawDummy();
+  drawSaitama();
+  drawNet();
+
+  for(const ring of impactRings){
+    ring.r += (ring.max-ring.r)*.16;
+    ring.life--;
+    ctx.save();
+    ctx.globalAlpha=Math.max(0,ring.life/22);
+    ctx.strokeStyle="#d8d8d8";
+    ctx.lineWidth=5;
+    ctx.beginPath();
+    ctx.ellipse(ring.x,ring.y,ring.r,ring.r*.32,0,0,Math.PI*2);
+    ctx.stroke();
+    ctx.restore();
+  }
+  impactRings=impactRings.filter(r=>r.life>0);
+
+  for(const p of particles){
+    p.x+=p.vx;
+    p.y+=p.vy;
+    p.vy += p.debris ? .28 : .05;
+    p.life--;
+
+    ctx.globalAlpha=Math.max(0,p.life/45);
+    if(p.debris){
+      ctx.fillStyle="#777";
+      ctx.save();
+      ctx.translate(p.x,p.y);
+      ctx.rotate(p.life*.18);
+      ctx.fillRect(-p.size/2,-p.size/2,p.size,p.size);
+      ctx.restore();
+    }else if(p.shock){
+      ctx.fillStyle="#fff";
+      ctx.fillRect(p.x,p.y,p.size*4,p.size);
+    }else{
+      ctx.fillStyle="#fff";
+      ctx.fillRect(p.x,p.y,5,5);
+    }
+  }
+  ctx.globalAlpha=1;
+
+  ctx.textAlign="center";
+  for(const t of texts){
+    ctx.globalAlpha=Math.max(0,t.life/45);
+    ctx.font="bold 18px Arial";
+    ctx.fillStyle="#fff";
+    ctx.fillText(t.t,t.x,t.y);
+  }
+  ctx.globalAlpha=1;ctx.textAlign="left";
+}
+
+function loop(now){
+  update(now);
+  draw();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
